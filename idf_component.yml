@@ -1,5 +1,5 @@
-version: "0.2.0"
-description: "Copy-on-write BundleFS v3 storage and Bundle v1 package reader with ESP-IDF NOR flash and MMU adapters"
+version: "0.3.0"
+description: "Copy-on-write BundleFS v3 storage and generic SafeTensors-style Bundle v1 reader with ESP-IDF NOR flash and MMU adapters (PSRAM and no-PSRAM targets)"
 license: "Apache-2.0"
 url: "https://github.com/78/bundlefs"
 repository: "https://github.com/78/bundlefs.git"

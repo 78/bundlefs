@@ -64,7 +64,7 @@ std::expected<device::BlockStorageMapping, device::BlockStorageError> FlashPageM
             return std::unexpected(device::BlockStorageError::kUnavailable);
         }
         auto& window = state.windows[selected];
-        window.pages = static_cast<int*>(heap_caps_malloc(pages.size_bytes(), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        window.pages = static_cast<int*>(heap_caps_malloc(pages.size_bytes(), MICROPIXEL_BUNDLEFS_BUFFER_CAPS));
         if (window.pages == nullptr) {
             return std::unexpected(device::BlockStorageError::kUnavailable);
         }

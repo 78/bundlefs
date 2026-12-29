@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "esp_heap_caps.h"
+#include "platform/memory/bundlefs_heap.h"
 
 namespace micropixel::platform::memory {
 
@@ -39,7 +40,7 @@ class PsramBuffer final {
         PsramBuffer replacement;
         if (count != 0U) {
             replacement.data_ = static_cast<T*>(heap_caps_aligned_alloc(
-                std::max(alignof(T), alignof(void*)), count * sizeof(T), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+                std::max(alignof(T), alignof(void*)), count * sizeof(T), MICROPIXEL_BUNDLEFS_BUFFER_CAPS));
             if (replacement.data_ == nullptr) {
                 return false;
             }

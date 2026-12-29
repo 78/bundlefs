@@ -1,25 +1,35 @@
 # BundleFS
 
-ESP-IDF component for BundleFS v3 and the Bundle v1 package format. BundleFS stores
-immutable files with streaming copy-on-write replacement, checksummed catalogs, power-loss
-recovery and mapped-reader leases. The Bundle reader validates and opens the packages stored
-in those files. No background tasks. Component version `0.2.0` is independent of on-disk
-format version `3` and Bundle format version `1`.
+ESP-IDF component for **BundleFS v3** (an immutable-file copy-on-write filesystem with XIP
+MMU mapping) and the generic **Bundle v1** container format. BundleFS stores immutable files
+with streaming copy-on-write replacement, checksummed catalogs, power-loss recovery and
+mapped-reader leases. No background tasks. Component version `0.3.0` is independent of
+on-disk BundleFS format version `3` and Bundle format version `1`.
 
 ## Scope
 
-- `src/runtime/bundlefs`: filesystem, format definitions and `MakeBundleSource()`, which
-  exposes one committed or staged store file as a Bundle source.
-- `src/runtime/bundle`: Bundle v1 format, source contract, memory source and reader
-  (header, TOC, metadata, App and font Component validation, section views).
+- `src/runtime/bundlefs`: BundleFS v3 filesystem, format definitions and `MakeBundleSource()`.
+- `src/runtime/bundle/bundle.{h,c}`: **Generic Bundle v1** reader (SafeTensors-style: 16-byte
+  `"BUNDLE\0\0"` prefix + space-padded UTF-8 JSON header + 16-byte-aligned zero-copy payload
+  entries). Recommended for general resource/model/font/asset bundles.
+- `src/runtime/bundle/bundle_reader.{h,c}`: Specialized legacy MicroPixel App & Font Component
+  reader (`MPXBNDL`, WASM/AOT & TTF fallback chains), preserved as an optional profile for
+  backward compatibility (omitted by linker `--gc-sections` when unused).
 - `src/device`: media contract and the CBIN font section envelope.
 - `src/platform/storage`: ESP partition and MMU mapping adapters.
-- `src/platform/memory/psram_buffer.hpp`: fallible PSRAM buffer.
-- `tools/font_component.py`: builds and verifies multi-face TTF font Components.
+- `src/platform/memory`: `bundlefs_heap.h` and `psram_buffer.hpp` (PSRAM-strict when
+  `CONFIG_SPIRAM` is enabled; compact 8-bit internal SRAM on no-PSRAM targets).
+- `tools/bundlefs_tool.py`: builds and inspects Generic Bundle v1 `.bundle` files and
+  BundleFS v3 partition images.
+- `tools/font_component.py`: builds and verifies legacy multi-face TTF font Components.
 
-Requires ESP-IDF 6.x, C++23, cJSON and PSRAM. Catalog and file work buffers do not fall back
-to internal SRAM. The temporary page list passed to the ESP-IDF MMU API uses internal RAM, as
-required by that API. Compilation rejects stack frames above 1536 bytes, VLAs and `alloca`.
+Requires ESP-IDF 6.x, C++23 and cJSON. When `CONFIG_SPIRAM` is enabled, Catalog and file
+work buffers allocate strictly from PSRAM and do not fall back to internal SRAM. On targets
+without PSRAM (e.g. ESP32-C3/C5/C6), buffers allocate from 8-bit internal SRAM with compact
+mapping-lease tables (`16` windows / `32` leases) and optional smaller `entry_capacity` at
+`Format()` time. The temporary page list passed to the ESP-IDF MMU API always uses internal
+RAM, as required by that API. Compilation rejects stack frames above 1536 bytes, VLAs and
+`alloca`.
 Applications own filesystem instances, storage lifetimes, update policy, UI and the Guest
 runtime. Replacement requires enough free space for both old and new file data while readers
 hold the old version.
@@ -91,12 +101,12 @@ Before enabling consumer CI, configure `BUNDLEFS_REPOSITORY` (owner/repository) 
 `BUNDLEFS_REF` (fixed commit or release tag) in both GitHub repositories. Their firmware
 workflows check out that revision beside the consumer. A symlink alone does not download code.
 
-The ESP Component Registry package is `78/bundlefs`, version `0.2.0`. To use it without
+The ESP Component Registry package is `78/bundlefs`, version `0.3.0`. To use it without
 a local checkout, remove the consumer's `components/bundlefs` symlink and add a dependency:
 
 ```yaml
 dependencies:
-  78/bundlefs: "0.2.0"
+  78/bundlefs: "^0.3.0"
 ```
 
 `idf_component.yml`, this README and `LICENSE` form the Registry package. Validate locally

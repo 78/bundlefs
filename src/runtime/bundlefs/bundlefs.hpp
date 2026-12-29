@@ -6,6 +6,7 @@
 #include <mutex>
 
 #include "device/contracts/block_storage.hpp"
+#include "platform/memory/bundlefs_heap.h"
 #include "runtime/bundlefs/bundle_store.hpp"
 
 namespace micropixel::runtime {
@@ -37,7 +38,9 @@ class BundleFs final : public BundleStore {
     // `data_block_size` of zero adopts the committed Catalog's block size, or
     // DefaultDataBlockSize() when formatting. A non-zero value is enforced:
     // a Catalog written with another block size mounts as unsupported.
-    explicit BundleFs(device::BlockStorage& storage, uint32_t data_block_size = 0U);
+    // `entry_capacity` of zero defaults to BUNDLEFS_MAX_FILES when formatting;
+    // Mount() always adopts the entry_capacity stored in the committed Catalog.
+    explicit BundleFs(device::BlockStorage& storage, uint32_t data_block_size = 0U, uint32_t entry_capacity = 0U);
     ~BundleFs() override;
 
     // The medium's own allocation unit: its erase sector, or the MMU page
@@ -47,9 +50,11 @@ class BundleFs final : public BundleStore {
     // medium cannot host BundleFS.
     [[nodiscard]] static uint32_t DefaultDataBlockSize(const device::BlockStorageGeometry& geometry);
     // Geometry Format() would write for `storage` with the given block size
-    // (zero selects the default). `valid()` is false when the medium is unsuitable.
+    // (zero selects the default) and entry capacity (zero selects BUNDLEFS_MAX_FILES).
+    // `valid()` is false when the medium is unsuitable.
     [[nodiscard]] static BundleFsGeometry PlanGeometry(const device::BlockStorageGeometry& storage,
-                                                       uint32_t data_block_size);
+                                                       uint32_t data_block_size,
+                                                       uint32_t entry_capacity = BUNDLEFS_MAX_FILES);
 
     // NOLINTBEGIN(readability-identifier-naming)
     // Block size in effect: the mounted Catalog's, else the planned one.
@@ -101,11 +106,12 @@ class BundleFs final : public BundleStore {
         device::BlockStorageMapping mapping{};
         Buffer offsets{};  // uint64_t physical byte offsets, retained until Unmap
     };
-    std::array<MappingLease, 256U> mappings_{};
+    std::array<MappingLease, MICROPIXEL_BUNDLEFS_LEASE_CAPACITY> mappings_{};
     uint32_t next_mapping_id_{};
 
     device::BlockStorage& storage_;
     uint32_t requested_block_size_{};
+    uint32_t requested_entry_capacity_{};
     std::mutex mutex_;
     BundleFsGeometry geometry_{};
     Buffer catalog_{};  // committed Catalog copy; valid while mounted_

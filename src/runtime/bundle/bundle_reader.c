@@ -11,6 +11,7 @@
 #include "device/font_cbin_format.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "platform/memory/bundlefs_heap.h"
 #include "psa/crypto.h"
 
 static const char* TAG = "micropixel_package";
@@ -501,7 +502,8 @@ static bool parse_component_metadata(const cJSON* root, micropixel_bundle_metada
             !parse_ttf_faces(cJSON_GetObjectItemCaseSensitive(ttf, "asset"),
                              cJSON_GetObjectItemCaseSensitive(ttf, "faces"), metadata_out))
             return false;
-        metadata_out->font_format = variable ? MICROPIXEL_BUNDLE_FORMAT_VARIABLE_TTF : MICROPIXEL_BUNDLE_FORMAT_STATIC_TTF;
+        metadata_out->font_format =
+            variable ? MICROPIXEL_BUNDLE_FORMAT_VARIABLE_TTF : MICROPIXEL_BUNDLE_FORMAT_STATIC_TTF;
     } else {
         if (!cJSON_IsObject(fonts) || !unique_object_keys(fonts)) return false;
         metadata_out->font_format = MICROPIXEL_BUNDLE_FORMAT_LVGL_CBIN_V1;
@@ -715,9 +717,9 @@ static bool acquire_view(const micropixel_bundle_source_t* source, uint32_t offs
         micropixel_bundle_source_map(source, offset, size, view_out)) {
         return true;
     }
-    uint8_t* copy = heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    uint8_t* copy = heap_caps_malloc(size, MICROPIXEL_BUNDLEFS_BUFFER_CAPS);
     if (copy == NULL) {
-        ESP_LOGE(TAG, "Bundle section copy failed: PSRAM allocation of %" PRIu32 " bytes", size);
+        ESP_LOGE(TAG, "Bundle section copy failed: buffer allocation of %" PRIu32 " bytes", size);
         return false;
     }
     if (!read_logical(source, offset, copy, size)) {
@@ -990,7 +992,7 @@ static uint32_t validate_app_toc(const micropixel_bundle_header_t* header,
 
 /* Copies the AOT section into PSRAM for the runtime check (e.g. relocatable, not XIP). */
 static uint8_t* copy_aot_payload(const micropixel_bundle_source_t* source, const micropixel_bundle_section_t* aot) {
-    uint8_t* payload = heap_caps_malloc(aot->size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    uint8_t* payload = heap_caps_malloc(aot->size, MICROPIXEL_BUNDLEFS_BUFFER_CAPS);
     if (payload == NULL) {
         ESP_LOGE(TAG, "AOT payload allocation failed: %" PRIu32 " bytes", aot->size);
         return NULL;
@@ -1001,7 +1003,8 @@ static uint8_t* copy_aot_payload(const micropixel_bundle_source_t* source, const
     }
     const micropixel_bundle_aot_check_t check = s_aot_check;
     if (check == NULL || !check(payload, aot->size)) {
-        ESP_LOGE(TAG, "AOT section rejected: %s", check == NULL ? "no runtime check installed" : "runtime check failed");
+        ESP_LOGE(TAG, "AOT section rejected: %s",
+                 check == NULL ? "no runtime check installed" : "runtime check failed");
         free(payload);
         return NULL;
     }
@@ -1203,7 +1206,8 @@ bool micropixel_validate_component_package(const micropixel_bundle_source_t* sou
         if (!valid) {
             break;
         }
-        valid = ttf ? valid_ttf(view.data, section->size, variable) : valid_font_cbin_envelope(view.data, section->size);
+        valid =
+            ttf ? valid_ttf(view.data, section->size, variable) : valid_font_cbin_envelope(view.data, section->size);
         micropixel_bundle_mapping_release(&view);
         bool matched = false;
         for (uint32_t role = 0U; valid && role < font_count; ++role) {

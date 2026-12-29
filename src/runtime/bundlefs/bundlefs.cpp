@@ -12,6 +12,7 @@
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "platform/memory/bundlefs_heap.h"
 #include "psa/crypto.h"
 #include "runtime/bundlefs/bundlefs_format.h"
 #include "sdkconfig.h"
@@ -162,7 +163,7 @@ static_assert(std::is_trivially_copyable_v<FileState> && std::is_trivially_copya
 // ---------------------------------------------------------------------------
 
 void* AllocateBytes(uint32_t size) {
-    void* memory = heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    void* memory = heap_caps_malloc(size, MICROPIXEL_BUNDLEFS_BUFFER_CAPS);
     return memory;
 }
 
@@ -696,28 +697,35 @@ bundlefs_error_t ScanLegacy(device::BlockStorage& storage, uint16_t format_versi
     if (static_cast<uint64_t>(bank_size) * kBankCount > medium.size_bytes) {
         return BUNDLEFS_OK;
     }
-    ScopedBytes scratch(sizeof(Record));
-    ScopedBytes newest(sizeof(Record));
-    if (!scratch.valid() || !newest.valid()) {
-        return BUNDLEFS_ERR_UNAVAILABLE;
-    }
+    ScopedBytes scratch;
+    ScopedBytes newest;
+    alignas(8) std::array<uint8_t, kHeaderSize> header_bytes{};
     bool has_newest = false;
     bool divergent = false;
     for (uint32_t bank = 0U; bank < kBankCount; ++bank) {
         const uint64_t offset = static_cast<uint64_t>(bank) * bank_size;
-        const bundlefs_error_t error = ReadStorage(storage, offset, scratch.bytes, sizeof(Record));
+        // Peek the 64-byte header first so non-legacy / erased partitions do not
+        // allocate two 16 KiB legacy buffers on tight-SRAM no-PSRAM targets.
+        bundlefs_error_t error = ReadStorage(storage, offset, header_bytes.data(), header_bytes.size());
         if (error != BUNDLEFS_OK) {
             return error;
         }
-        if (AllErased(scratch.bytes, sizeof(Record))) {
+        if (AllErased(header_bytes.data(), header_bytes.size())) {
             continue;
         }
         result.any_non_erased = true;
-        const auto* record = reinterpret_cast<const Record*>(scratch.bytes);
-        if (record->magic != kCatalogMagic) {
+        if (!std::equal(kCatalogMagic.begin(), kCatalogMagic.end(), header_bytes.begin())) {
             continue;
         }
         result.any_bundlefs = true;
+        if (!Reserve(scratch, sizeof(Record)) || !Reserve(newest, sizeof(Record))) {
+            return BUNDLEFS_ERR_UNAVAILABLE;
+        }
+        error = ReadStorage(storage, offset, scratch.bytes, sizeof(Record));
+        if (error != BUNDLEFS_OK) {
+            return error;
+        }
+        const auto* record = reinterpret_cast<const Record*>(scratch.bytes);
         if (!LegacyCommitted(*record)) {
             continue;
         }
@@ -924,13 +932,17 @@ uint32_t BundleFs::DefaultDataBlockSize(const device::BlockStorageGeometry& geom
     return block_size != 0U && ValidBlockSize(geometry, block_size) ? block_size : 0U;
 }
 
-BundleFsGeometry BundleFs::PlanGeometry(const device::BlockStorageGeometry& storage, uint32_t data_block_size) {
+BundleFsGeometry BundleFs::PlanGeometry(const device::BlockStorageGeometry& storage, uint32_t data_block_size,
+                                        uint32_t entry_capacity) {
     BundleFsGeometry geometry{};
     const uint32_t block_size = data_block_size == 0U ? DefaultDataBlockSize(storage) : data_block_size;
     if (!ValidBlockSize(storage, block_size)) {
         return geometry;
     }
-    const uint32_t entry_capacity = BUNDLEFS_MAX_FILES;
+    const uint32_t effective_entries = entry_capacity == 0U ? BUNDLEFS_MAX_FILES : entry_capacity;
+    if (effective_entries > UINT16_MAX) {
+        return geometry;
+    }
     // Banks hold one record each and are erase-aligned; the metadata area is
     // four banks rounded up to the data block. Iterate because the block count
     // depends on the metadata size and vice versa; it converges immediately in
@@ -944,7 +956,7 @@ BundleFsGeometry BundleFs::PlanGeometry(const device::BlockStorageGeometry& stor
         if (data_blocks == 0U || data_blocks > UINT32_MAX) {
             return {};
         }
-        const uint64_t record_size = RecordSizeFor(entry_capacity, static_cast<uint32_t>(data_blocks));
+        const uint64_t record_size = RecordSizeFor(effective_entries, static_cast<uint32_t>(data_blocks));
         const uint64_t bank_size =
             RoundUp(std::max<uint64_t>(record_size, MICROPIXEL_BUNDLEFS_BANK_SIZE), storage.erase_size);
         const uint64_t required_offset = RoundUp(bank_size * kBankCount, block_size);
@@ -957,7 +969,7 @@ BundleFsGeometry BundleFs::PlanGeometry(const device::BlockStorageGeometry& stor
             geometry.bank_size = static_cast<uint32_t>(bank_size);
             geometry.data_offset = static_cast<uint32_t>(data_offset);
             geometry.data_block_count = static_cast<uint32_t>(data_blocks);
-            geometry.entry_capacity = entry_capacity;
+            geometry.entry_capacity = effective_entries;
             geometry.record_size = static_cast<uint32_t>(record_size);
             return geometry;
         }
@@ -970,9 +982,11 @@ BundleFsGeometry BundleFs::PlanGeometry(const device::BlockStorageGeometry& stor
 // Instance
 // ---------------------------------------------------------------------------
 
-BundleFs::BundleFs(device::BlockStorage& storage, uint32_t data_block_size)
-    : storage_(storage), requested_block_size_(data_block_size) {
-    if (!PlanGeometry(storage.geometry(), data_block_size).valid()) {
+BundleFs::BundleFs(device::BlockStorage& storage, uint32_t data_block_size, uint32_t entry_capacity)
+    : storage_(storage),
+      requested_block_size_(data_block_size),
+      requested_entry_capacity_(entry_capacity == 0U ? BUNDLEFS_MAX_FILES : entry_capacity) {
+    if (!PlanGeometry(storage.geometry(), data_block_size, requested_entry_capacity_).valid()) {
         const device::BlockStorageGeometry& geometry = storage.geometry();
         ESP_LOGE(kTag,
                  "unsupported storage geometry: size=%" PRIu64 " erase=%" PRIu32 " program=%" PRIu32 " block=%" PRIu32,
@@ -990,13 +1004,15 @@ BundleFs::~BundleFs() {
 }
 
 uint32_t BundleFs::data_block_size() const {
-    return mounted_ ? geometry_.data_block_size
-                    : PlanGeometry(storage_.geometry(), requested_block_size_).data_block_size;
+    return mounted_
+               ? geometry_.data_block_size
+               : PlanGeometry(storage_.geometry(), requested_block_size_, requested_entry_capacity_).data_block_size;
 }
 
 bundlefs_error_t BundleFs::LoadLocked() {
     ScanResult scan{};
-    const BundleFsGeometry planned = PlanGeometry(storage_.geometry(), requested_block_size_);
+    const BundleFsGeometry planned =
+        PlanGeometry(storage_.geometry(), requested_block_size_, requested_entry_capacity_);
     bundlefs_error_t error = BUNDLEFS_OK;
     const uint32_t hinted_bank = BankSizeHint(storage_);
     if (hinted_bank != 0U) {
@@ -1083,7 +1099,8 @@ bundlefs_error_t BundleFs::Format() {
     if (writer_active_) {
         return BUNDLEFS_ERR_BUSY;
     }
-    const BundleFsGeometry planned = PlanGeometry(storage_.geometry(), requested_block_size_);
+    const BundleFsGeometry planned =
+        PlanGeometry(storage_.geometry(), requested_block_size_, requested_entry_capacity_);
     if (!planned.valid()) {
         return BUNDLEFS_ERR_UNAVAILABLE;
     }

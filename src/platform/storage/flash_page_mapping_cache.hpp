@@ -6,6 +6,7 @@
 #include <span>
 
 #include "device/contracts/block_storage.hpp"
+#include "platform/memory/bundlefs_heap.h"
 #include "platform/memory/psram_buffer.hpp"
 
 namespace micropixel::platform::storage {
@@ -14,8 +15,8 @@ namespace micropixel::platform::storage {
 // outlive every lease. All operations serialize; this is not a drawing/ISR API.
 class FlashPageMappingCache final {
    public:
-    static constexpr size_t kWindowCapacity = 64U;
-    static constexpr size_t kLeaseCapacity = 256U;
+    static constexpr size_t kWindowCapacity = MICROPIXEL_BUNDLEFS_WINDOW_CAPACITY;
+    static constexpr size_t kLeaseCapacity = MICROPIXEL_BUNDLEFS_LEASE_CAPACITY;
     static constexpr size_t kMaxPages = 1024U;
 
     FlashPageMappingCache() = default;
