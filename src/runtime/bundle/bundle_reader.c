@@ -950,12 +950,12 @@ static uint32_t validate_app_toc(const micropixel_bundle_header_t* header,
                 (audio && (section->width != 0U || section->height != 0U || section->stride != 0U)) ||
                 (!audio && (section->width == 0U || section->height == 0U)) ||
                 (section->format == MICROPIXEL_BUNDLE_FORMAT_RAW_BGR888 &&
-                 (section->stride != section->width * 3U ||
+                 ((uint64_t)section->stride != (uint64_t)section->width * 3U ||
                   (uint64_t)section->stride * section->height != section->size)) ||
                 (section->format == MICROPIXEL_BUNDLE_FORMAT_RAW_BGRA8888 &&
-                 (section->stride != section->width * 4U ||
+                 ((uint64_t)section->stride != (uint64_t)section->width * 4U ||
                   (uint64_t)section->stride * section->height != section->size)) ||
-                (raw_rgb565 && (section->stride != section->width * 2U ||
+                (raw_rgb565 && ((uint64_t)section->stride != (uint64_t)section->width * 2U ||
                                 (uint64_t)section->stride * section->height != section->size)) ||
                 !unique_section_id(sections, index, MICROPIXEL_BUNDLE_SECTION_ASSET)) {
                 return UINT32_MAX;

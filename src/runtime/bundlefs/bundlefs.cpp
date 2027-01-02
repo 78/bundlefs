@@ -211,9 +211,11 @@ struct RecordView final {
     }
 };
 
-uint32_t RecordSizeFor(uint32_t entry_capacity, uint32_t data_block_count) {
-    return kHeaderSize + entry_capacity * kEntrySize + data_block_count * static_cast<uint32_t>(sizeof(uint32_t)) +
-           kTrailerSize;
+uint64_t RecordSizeFor(uint32_t entry_capacity, uint32_t data_block_count) {
+    return static_cast<uint64_t>(kHeaderSize) +
+           static_cast<uint64_t>(entry_capacity) * static_cast<uint64_t>(kEntrySize) +
+           static_cast<uint64_t>(data_block_count) * static_cast<uint64_t>(sizeof(uint32_t)) +
+           static_cast<uint64_t>(kTrailerSize);
 }
 
 bool IsPowerOfTwo(uint32_t value) { return value != 0U && (value & (value - 1U)) == 0U; }
@@ -308,8 +310,11 @@ BundleFsGeometry GeometryFromHeader(const CatalogHeader& header, const device::B
         return geometry;
     }
     const uint64_t data_blocks = (storage.size_bytes - header.data_offset) / header.data_block_size;
-    if (data_blocks == 0U || data_blocks > UINT32_MAX || header.data_block_count != data_blocks ||
-        header.record_size != RecordSizeFor(header.entry_capacity, header.data_block_count) ||
+    if (data_blocks == 0U || data_blocks > UINT32_MAX || header.data_block_count != data_blocks) {
+        return geometry;
+    }
+    const uint64_t record_size = RecordSizeFor(header.entry_capacity, header.data_block_count);
+    if (record_size > UINT32_MAX || header.record_size != record_size ||
         header.record_size > header.bank_size) {
         return geometry;
     }
@@ -332,8 +337,11 @@ BundleFsGeometry LegacyImportGeometry(const device::BlockStorageGeometry& storag
         return geometry;
     }
     const uint64_t data_blocks = (storage.size_bytes - MICROPIXEL_BUNDLEFS_DATA_OFFSET) / block_size;
-    const uint32_t record_size = RecordSizeFor(BUNDLEFS_MAX_FILES, static_cast<uint32_t>(data_blocks));
-    if (data_blocks == 0U || data_blocks > UINT32_MAX || record_size > MICROPIXEL_BUNDLEFS_V2_BANK_SIZE) {
+    if (data_blocks == 0U || data_blocks > UINT32_MAX) {
+        return geometry;
+    }
+    const uint64_t record_size = RecordSizeFor(BUNDLEFS_MAX_FILES, static_cast<uint32_t>(data_blocks));
+    if (record_size > UINT32_MAX || record_size > MICROPIXEL_BUNDLEFS_V2_BANK_SIZE) {
         return geometry;
     }
     geometry.size_bytes = storage.size_bytes;
@@ -342,7 +350,7 @@ BundleFsGeometry LegacyImportGeometry(const device::BlockStorageGeometry& storag
     geometry.data_offset = MICROPIXEL_BUNDLEFS_DATA_OFFSET;
     geometry.data_block_count = static_cast<uint32_t>(data_blocks);
     geometry.entry_capacity = BUNDLEFS_MAX_FILES;
-    geometry.record_size = record_size;
+    geometry.record_size = static_cast<uint32_t>(record_size);
     return geometry;
 }
 
@@ -813,6 +821,37 @@ uint32_t BankSizeHint(device::BlockStorage& storage) {
     return header.bank_size;
 }
 
+// Fallback discovery when Bank 0 was erased mid-commit on a volume whose
+// bank_size exceeds the planned default: probe erase-aligned offsets for a
+// committed v3 header in Banks 1..3 matching offset == bank_index * bank_size.
+uint32_t FindFallbackBankSize(device::BlockStorage& storage) {
+    const device::BlockStorageGeometry& medium = storage.geometry();
+    if (medium.erase_size == 0U || medium.size_bytes < static_cast<uint64_t>(kBankCount) * medium.erase_size) {
+        return 0U;
+    }
+    const uint64_t max_bank = std::min<uint64_t>(medium.size_bytes / kBankCount, 1024ULL * 1024ULL);
+    alignas(8) std::array<uint8_t, kHeaderSize> bytes{};
+    for (uint64_t offset = medium.erase_size; offset + bytes.size() <= medium.size_bytes &&
+                                              offset < static_cast<uint64_t>(kBankCount) * max_bank;
+         offset += medium.erase_size) {
+        if (ReadStorage(storage, offset, bytes.data(), bytes.size()) != BUNDLEFS_OK) {
+            break;
+        }
+        CatalogHeader header{};
+        std::memcpy(&header, bytes.data(), sizeof(header));
+        if (header.magic != kCatalogMagic || header.format_version != MICROPIXEL_BUNDLEFS_FORMAT_VERSION ||
+            header.header_size != kHeaderSize || header.bank_count != kBankCount || header.bank_index == 0U ||
+            header.bank_index >= kBankCount || header.bank_size == 0U ||
+            (header.bank_size % medium.erase_size) != 0U ||
+            static_cast<uint64_t>(header.bank_size) * kBankCount > medium.size_bytes ||
+            offset != static_cast<uint64_t>(header.bank_index) * header.bank_size) {
+            continue;
+        }
+        return header.bank_size;
+    }
+    return 0U;
+}
+
 // Programs `record` into `bank` in two steps (body, then commit marker),
 // verifying each, and returns the verified read-back in `verified`.
 bundlefs_error_t WriteCatalogBank(device::BlockStorage& storage, const BundleFsGeometry& geometry, uint32_t bank,
@@ -957,6 +996,9 @@ BundleFsGeometry BundleFs::PlanGeometry(const device::BlockStorageGeometry& stor
             return {};
         }
         const uint64_t record_size = RecordSizeFor(effective_entries, static_cast<uint32_t>(data_blocks));
+        if (record_size > UINT32_MAX) {
+            return {};
+        }
         const uint64_t bank_size =
             RoundUp(std::max<uint64_t>(record_size, MICROPIXEL_BUNDLEFS_BANK_SIZE), storage.erase_size);
         const uint64_t required_offset = RoundUp(bank_size * kBankCount, block_size);
@@ -1025,6 +1067,14 @@ bundlefs_error_t BundleFs::LoadLocked() {
         (!planned.valid() || planned.bank_size != MICROPIXEL_BUNDLEFS_V2_BANK_SIZE)) {
         // v3 written into a legacy 16 KiB ring by an in-place migration.
         error = ScanBanks(storage_, MICROPIXEL_BUNDLEFS_V2_BANK_SIZE, requested_block_size_, scan);
+    }
+    if (error == BUNDLEFS_OK && !scan.has_latest) {
+        const uint32_t fallback_bank = FindFallbackBankSize(storage_);
+        if (fallback_bank != 0U && fallback_bank != hinted_bank &&
+            (!planned.valid() || fallback_bank != planned.bank_size) &&
+            fallback_bank != MICROPIXEL_BUNDLEFS_V2_BANK_SIZE) {
+            error = ScanBanks(storage_, fallback_bank, requested_block_size_, scan);
+        }
     }
     if (error == BUNDLEFS_OK && !scan.has_latest) {
         error = ScanLegacy<CatalogRecordV2>(storage_, MICROPIXEL_BUNDLEFS_V2_FORMAT_VERSION,
